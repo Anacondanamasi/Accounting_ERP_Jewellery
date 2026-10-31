@@ -137,6 +137,10 @@ process.on("uncaughtException", (error) => {
   console.error(error);
 });
 
-app.listen(env.PORT, () => {
-  logger.info(`HKS Accounting API running on http://localhost:${env.PORT}`);
-});
+export default app;
+
+if (!process.env.VERCEL) {
+  app.listen(env.PORT, () => {
+    logger.info(`HKS Accounting API running on http://localhost:${env.PORT}`);
+  });
+}

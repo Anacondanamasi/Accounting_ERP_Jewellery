@@ -1,9 +1,12 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "pnpm --filter @jewelledger/shared build && pnpm --filter @jewelledger/frontend build",
+  "buildCommand": "pnpm --filter @jewelledger/shared build && pnpm --filter @jewelledger/backend build && pnpm --filter @jewelledger/frontend build",
   "outputDirectory": "packages/frontend/dist",
-  "framework": "vite",
   "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index.ts"
+    },
     {
       "source": "/(.*)",
       "destination": "/index.html"
