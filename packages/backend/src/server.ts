@@ -81,7 +81,7 @@ app.use(
 app.use(express.json({ limit: "4mb" }));
 app.use(cookieParser());
 
-app.get("/health", (_req, res) => {
+app.get(["/health", "/api/health", "/api/v1/health"], (_req, res) => {
   res.status(200).json({ success: true, data: { status: "ok" } });
 });
 
