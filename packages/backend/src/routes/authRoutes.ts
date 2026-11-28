@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type NextFunction, type Request, type RequestHandler, type Response } from "express";
 import {
   login,
   logout,
@@ -15,16 +15,21 @@ import {
 } from "../controllers/auth/authController";
 import { authMiddleware } from "../middleware/authMiddleware";
 
+const asyncHandler =
+  (fn: (req: Request, res: Response, next: NextFunction) => unknown): RequestHandler =>
+  (req, res, next) =>
+    Promise.resolve(fn(req, res, next)).catch(next);
+
 export const authRoutes = Router();
 
-authRoutes.post("/register", register);
-authRoutes.post("/verify-email", verifyEmail);
-authRoutes.get("/verify-email", verifyEmail);
-authRoutes.post("/resend-verification", resendVerification);
-authRoutes.post("/login", login);
-authRoutes.post("/mfa/verify", verifyMfa);
-authRoutes.post("/refresh", refreshToken);
-authRoutes.post("/logout", logout);
-authRoutes.post("/forgot-password", forgotPassword);
-authRoutes.post("/reset-password", resetPassword);
-authRoutes.get("/me", authMiddleware, me);
+authRoutes.post("/register", asyncHandler(register));
+authRoutes.post("/verify-email", asyncHandler(verifyEmail));
+authRoutes.get("/verify-email", asyncHandler(verifyEmail));
+authRoutes.post("/resend-verification", asyncHandler(resendVerification));
+authRoutes.post("/login", asyncHandler(login));
+authRoutes.post("/mfa/verify", asyncHandler(verifyMfa));
+authRoutes.post("/refresh", asyncHandler(refreshToken));
+authRoutes.post("/logout", asyncHandler(logout));
+authRoutes.post("/forgot-password", asyncHandler(forgotPassword));
+authRoutes.post("/reset-password", asyncHandler(resetPassword));
+authRoutes.get("/me", authMiddleware, asyncHandler(me));

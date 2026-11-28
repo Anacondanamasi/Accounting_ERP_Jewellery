@@ -22,6 +22,21 @@ export const errorHandler = (
     });
   }
 
+  const errAny = error as any;
+  if (
+    errAny?.name === "PrismaClientInitializationError" ||
+    String(errAny?.code || "").startsWith("P10")
+  ) {
+    logger.error("Database connectivity error", { code: errAny?.code, message: errAny?.message });
+    return res.status(503).json({
+      success: false,
+      error: {
+        code: "DATABASE_UNAVAILABLE",
+        message: "Unable to connect to the database. Please verify database status and connection settings.",
+      },
+    });
+  }
+
   logger.error("Unhandled error", { error });
   return res.status(500).json({
     success: false,

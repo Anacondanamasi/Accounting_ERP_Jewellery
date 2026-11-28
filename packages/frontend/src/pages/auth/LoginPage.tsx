@@ -47,7 +47,11 @@ export const LoginPage = () => {
       navigate("/select-company");
     } catch (err: any) {
       console.error("Login error:", err);
-      const errorMessage = err.response?.data?.message || "Login failed. Please check your credentials and try again.";
+      const errorMessage =
+        err.response?.data?.error?.message ||
+        err.response?.data?.message ||
+        err.userMessage ||
+        "Login failed. Please check your credentials and try again.";
       toast.error(errorMessage);
     }
   });

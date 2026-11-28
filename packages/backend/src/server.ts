@@ -42,6 +42,7 @@ import { labelRoutes } from "./routes/labelRoutes";
 import { authMiddleware } from "./middleware/authMiddleware";
 import { requireCompanyContext } from "./middleware/companyContext";
 import { writeAuditMiddleware } from "./middleware/writeAuditMiddleware";
+import { prisma } from "./lib/prisma";
 
 const app = express();
 
@@ -81,8 +82,35 @@ app.use(
 app.use(express.json({ limit: "4mb" }));
 app.use(cookieParser());
 
-app.get(["/health", "/api/health", "/api/v1/health"], (_req, res) => {
-  res.status(200).json({ success: true, data: { status: "ok" } });
+app.get(["/health", "/api/health", "/api/v1/health"], async (req, res) => {
+  if (req.query.db !== "1") {
+    return res.status(200).json({ success: true, data: { status: "ok" } });
+  }
+  let dbHost = "unset";
+  try {
+    if (process.env.DATABASE_URL) {
+      const parsed = new URL(process.env.DATABASE_URL);
+      dbHost = `${parsed.hostname}:${parsed.port || "5432"}`;
+    }
+  } catch {
+    dbHost = "invalid-url";
+  }
+  try {
+    await Promise.race([
+      prisma.$queryRawUnsafe("SELECT 1"),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("DB_PROBE_TIMEOUT_5S")), 5000)),
+    ]);
+    return res.status(200).json({ success: true, data: { status: "ok", db: "connected", dbHost } });
+  } catch (err: any) {
+    return res.status(503).json({
+      success: false,
+      error: {
+        code: err?.code || "DB_UNAVAILABLE",
+        message: err?.message?.split("\n").slice(-2).join(" ") || "Database connection failed",
+        dbHost,
+      },
+    });
+  }
 });
 
 app.use("/api/v1/auth", authRoutes);
