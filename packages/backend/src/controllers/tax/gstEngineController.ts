@@ -13,6 +13,7 @@ import {
   type GstTreatment,
 } from "../../lib/gst";
 import { resolveAccountingAccounts, upsertPostedJournalForSource } from "../../lib/accounting";
+import { calculateItcSetOff } from "./taxController";
 
 export const getTaxCodes = async (_req: Request, res: Response) => {
   return ok(res, SEEDED_TAX_CODES);
@@ -206,7 +207,6 @@ export const postGstSettlementJournal = async (req: Request, res: Response) => {
   }
 
   // Calculate set-off order per Section 49 & Rule 88A
-  const { calculateItcSetOff } = require("./taxController");
   const setOff = calculateItcSetOff(outputTax, inputTax);
 
   const accounts = await resolveAccountingAccounts(prisma, companyId, actor);

@@ -3,11 +3,15 @@ import { toast } from "sonner";
 import { useAuthStore } from "@/stores/authStore";
 import { getApiErrorMessage, isRetryableError } from "@/lib/apiError";
 
-// In production (Vercel), always use same-origin relative /api/v1 unless an explicit non-localhost URL is provided
+// At runtime, never target localhost from a non-localhost origin (even if NODE_ENV or VITE_API_BASE_URL is misconfigured)
 const rawApiUrl = import.meta.env.VITE_API_BASE_URL;
+const isLocalBrowser =
+  typeof window !== "undefined" &&
+  (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+
 const API_BASE_URL =
-  import.meta.env.PROD
-    ? (!rawApiUrl || rawApiUrl.includes("localhost") ? "/api/v1" : rawApiUrl)
+  !isLocalBrowser && (!rawApiUrl || rawApiUrl.includes("localhost") || rawApiUrl.includes("127.0.0.1"))
+    ? "/api/v1"
     : (rawApiUrl ?? "http://localhost:4000/api/v1");
 const API_TIMEOUT_MS = 30_000;
 let sessionExpiryNotified = false;

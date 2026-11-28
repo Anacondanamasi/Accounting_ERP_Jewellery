@@ -2,10 +2,15 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "buildCommand": "pnpm --filter @jewelledger/shared build && pnpm --filter @jewelledger/backend build && pnpm --filter @jewelledger/frontend build",
   "outputDirectory": "packages/frontend/dist",
+  "functions": {
+    "api/index.js": {
+      "includeFiles": "{packages/backend/prisma/**,node_modules/.pnpm/@prisma+client*/node_modules/.prisma/client/**}"
+    }
+  },
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "/api/index.ts"
+      "destination": "/api/index.js"
     },
     {
       "source": "/(.*)",
