@@ -4,7 +4,7 @@
   "outputDirectory": "packages/frontend/dist",
   "functions": {
     "api/index.js": {
-      "includeFiles": "{packages/backend/prisma/**,node_modules/.pnpm/@prisma+client*/node_modules/.prisma/client/**}"
+      "includeFiles": "{packages/backend/prisma/**,node_modules/.pnpm/@prisma+client*/node_modules/.prisma/client/**,node_modules/.pnpm/pdfkit*/node_modules/pdfkit/js/**}"
     }
   },
   "rewrites": [

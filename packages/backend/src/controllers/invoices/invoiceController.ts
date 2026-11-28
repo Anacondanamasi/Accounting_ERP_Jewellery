@@ -610,10 +610,14 @@ export const recordPayment = async (req: Request, res: Response) => {
 
 export const getInvoicePdf = async (req: Request, res: Response) => {
   const companyId = getCompanyId(req);
+  const invoiceId = Number(req.params.id);
+  if (!Number.isFinite(invoiceId) || invoiceId <= 0) {
+    return fail(res, 400, "INVALID_INVOICE_ID", "Invalid invoice ID");
+  }
 
   const [invoice, company, bankAccount] = await Promise.all([
     prisma.invoice.findFirst({
-      where: { id: Number(req.params.id), companyId },
+      where: { id: invoiceId, companyId },
       include: {
         customer: true,
         lines: { orderBy: { createdAt: "asc" } },
@@ -646,8 +650,11 @@ export const getInvoicePdf = async (req: Request, res: Response) => {
     bankAccount,
   });
 
+  const safeFilename = String(invoice.invoiceNo || `invoice-${invoice.id}`).replace(/[^a-zA-Z0-9._-]/g, "_");
   res.setHeader("Content-Type", "application/pdf");
-  res.setHeader("Content-Disposition", `attachment; filename="${invoice.invoiceNo}.pdf"`);
+  res.setHeader("Content-Disposition", `attachment; filename="${safeFilename}.pdf"`);
+  res.setHeader("Content-Length", String(pdfBuffer.length));
+  res.setHeader("Cache-Control", "no-store");
   return res.status(200).send(pdfBuffer);
 };
 

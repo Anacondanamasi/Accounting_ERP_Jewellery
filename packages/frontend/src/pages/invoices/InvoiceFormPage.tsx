@@ -126,7 +126,7 @@ export const InvoiceFormPage = () => {
     watch,
     getValues,
     reset,
-    formState: { errors, isSubmitting },
+    formState: { errors, isSubmitting, isDirty },
   } = useForm<InvoiceFormInput>({
     resolver: zodResolver(invoiceClientFormSchema),
     mode: "onChange",
@@ -327,6 +327,9 @@ export const InvoiceFormPage = () => {
     return [...invMapped, ...psMapped];
   };
 
+  const extractApiError = (err: any, fallback: string) =>
+    err?.response?.data?.error?.message || err?.response?.data?.message || err?.userMessage || fallback;
+
   const saveAndCloseMutation = useMutation({
     mutationFn: async (payload: InvoiceFormInput) =>
       editing ? invoiceService.update(Number(id), payload) : invoiceService.create(payload),
@@ -335,7 +338,7 @@ export const InvoiceFormPage = () => {
       navigate("/invoices");
     },
     onError: (err: any) => {
-      toast.error(err.response?.data?.message || "Unable to save invoice");
+      toast.error(extractApiError(err, "Unable to save invoice"));
     },
   });
 
@@ -351,7 +354,7 @@ export const InvoiceFormPage = () => {
       }
     },
     onError: (err: any) => {
-      toast.error(err.response?.data?.message || "Unable to save invoice");
+      toast.error(extractApiError(err, "Unable to save invoice"));
     },
   });
 
@@ -368,7 +371,7 @@ export const InvoiceFormPage = () => {
       }
     },
     onError: (err: any) => {
-      toast.error(err.response?.data?.message || "Unable to save invoice");
+      toast.error(extractApiError(err, "Unable to save invoice"));
     },
   });
 
@@ -379,7 +382,7 @@ export const InvoiceFormPage = () => {
       navigate(`/invoices/${record.id}/edit`);
     },
     onError: (err: any) => {
-      toast.error(err.response?.data?.message || "Unable to duplicate invoice");
+      toast.error(extractApiError(err, "Unable to duplicate invoice"));
     },
   });
 
@@ -390,7 +393,7 @@ export const InvoiceFormPage = () => {
       void refetchExisting();
     },
     onError: (err: any) => {
-      toast.error(err.response?.data?.message || "Unable to post invoice");
+      toast.error(extractApiError(err, "Unable to post invoice"));
     },
   });
 
@@ -401,11 +404,12 @@ export const InvoiceFormPage = () => {
       navigate("/invoices");
     },
     onError: (err: any) => {
-      toast.error(err.response?.data?.message || "Unable to void invoice");
+      toast.error(extractApiError(err, "Unable to void invoice"));
     },
   });
 
   const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [printingPdf, setPrintingPdf] = useState(false);
 
 
   useEffect(() => {
@@ -424,22 +428,25 @@ export const InvoiceFormPage = () => {
       notes: existing.notes ?? "",
       terms: existing.terms ?? "",
       lines: (existing.lines && existing.lines.length > 0)
-        ? existing.lines.map((l: any) => ({
-            sku: l.sku || "",
-            description: l.description || "",
-            karat: l.karat || "22K",
-            grossWt: Number(l.grossWt) || 0,
-            netWt: Number(l.netWt) || 0,
-            stoneWt: Number(l.stoneWt) || 0,
-            makingType: l.makingType || "PER_GRAM",
-            makingRate: Number(l.makingRate) || 0,
-            ratePerGram: Number(l.ratePerGram) || 0,
-            discountPct: Number(l.discountPct) || 0,
-            gstPct: Number(l.gstPct) || 3,
-            hsnCode: l.hsnCode || "7113",
-            huid: l.huid || "",
-          }))
-        : [defaultLine],
+        ? [
+            ...existing.lines.map((l: any) => ({
+              sku: l.sku || "",
+              description: l.description || "",
+              karat: l.karat || "22K",
+              grossWt: Number(l.grossWt) || 0,
+              netWt: Number(l.netWt) || 0,
+              stoneWt: Number(l.stoneWt) || 0,
+              makingType: l.makingType || "PER_GRAM",
+              makingRate: Number(l.makingRate) || 0,
+              ratePerGram: Number(l.ratePerGram) || 0,
+              discountPct: Number(l.discountPct) || 0,
+              gstPct: Number(l.gstPct) || 3,
+              hsnCode: l.hsnCode || "7113",
+              huid: l.huid || "",
+            })),
+            { ...defaultLine },
+          ]
+        : [{ ...defaultLine }],
     });
   }, [editing, existing, reset]);
 
@@ -573,46 +580,66 @@ export const InvoiceFormPage = () => {
     await saveAndNewMutation.mutateAsync(payload);
   }, onInvalid);
 
-  const handleDownloadPdf = handleSubmit(async (values) => {
-    setDownloadingPdf(true);
-    try {
-      const payload = preparePayload(values);
-      let targetId = id ? Number(id) : null;
-      let targetNo = existing?.invoiceNo;
-
-      if (!targetId) {
-        const created = await saveMutation.mutateAsync(payload);
-        if (created?.id) {
-          targetId = created.id;
-          targetNo = created.invoiceNo;
-        }
-      } else {
-        await saveMutation.mutateAsync(payload);
-      }
-      if (targetId) {
-        await downloadInvoicePdf(targetId, targetNo);
-      }
-    } finally {
-      setDownloadingPdf(false);
-    }
-  }, onInvalid);
-
-  const handlePrintPdf = handleSubmit(async (values) => {
+  const ensureSavedInvoice = async (values: InvoiceFormInput) => {
     const payload = preparePayload(values);
-    let targetId = id ? Number(id) : null;
+    const saved = editing && id
+      ? await invoiceService.update(Number(id), payload)
+      : await invoiceService.create(payload);
+    if (!editing && saved?.id) {
+      navigate(`/invoices/${saved.id}/edit`, { replace: true });
+    } else if (editing) {
+      void refetchExisting();
+    }
+    void queryClient.invalidateQueries({ queryKey: ["invoices-list"] });
+    return { targetId: Number(saved?.id || id), targetNo: saved?.invoiceNo || existing?.invoiceNo };
+  };
 
-    if (!targetId) {
-      const created = await saveMutation.mutateAsync(payload);
-      if (created?.id) {
-        targetId = created.id;
+  const handleDownloadPdf = async () => {
+    if (downloadingPdf || printingPdf) return;
+    if (editing && id && !isDirty) {
+      setDownloadingPdf(true);
+      try {
+        await downloadInvoicePdf(Number(id), existing?.invoiceNo);
+      } finally {
+        setDownloadingPdf(false);
       }
-    } else {
-      await saveMutation.mutateAsync(payload);
+      return;
     }
-    if (targetId) {
-      window.open(`/invoices/${targetId}/print?autoprint=1`, "_blank", "noopener,noreferrer");
+    await handleSubmit(async (values) => {
+      setDownloadingPdf(true);
+      try {
+        const { targetId, targetNo } = await ensureSavedInvoice(values);
+        if (targetId) {
+          await downloadInvoicePdf(targetId, targetNo);
+        }
+      } catch (err: any) {
+        toast.error(extractApiError(err, "Unable to save invoice before downloading PDF"));
+      } finally {
+        setDownloadingPdf(false);
+      }
+    }, onInvalid)();
+  };
+
+  const handlePrintPdf = async () => {
+    if (downloadingPdf || printingPdf) return;
+    if (editing && id && !isDirty) {
+      window.open(`/invoices/${Number(id)}/print?autoprint=1`, "_blank", "noopener,noreferrer");
+      return;
     }
-  }, onInvalid);
+    await handleSubmit(async (values) => {
+      setPrintingPdf(true);
+      try {
+        const { targetId } = await ensureSavedInvoice(values);
+        if (targetId) {
+          window.open(`/invoices/${targetId}/print?autoprint=1`, "_blank", "noopener,noreferrer");
+        }
+      } catch (err: any) {
+        toast.error(extractApiError(err, "Unable to save invoice before printing"));
+      } finally {
+        setPrintingPdf(false);
+      }
+    }, onInvalid)();
+  };
 
   const busy =
     saveAndCloseMutation.isPending ||
@@ -621,6 +648,8 @@ export const InvoiceFormPage = () => {
     duplicateMutation.isPending ||
     postMutation.isPending ||
     voidMutation.isPending ||
+    downloadingPdf ||
+    printingPdf ||
     isSubmitting;
 
   return (
@@ -648,24 +677,27 @@ export const InvoiceFormPage = () => {
             <Button
               variant="outline"
               onClick={handlePrintPdf}
+              loading={printingPdf}
+              disabled={busy}
               type="button"
               title="Print Invoice"
               className="gap-1.5 border-border hover:border-gold hover:text-gold"
             >
-              <Printer className="h-4 w-4 text-muted" />
-              Print
+              {!printingPdf && <Printer className="h-4 w-4 text-muted" />}
+              {printingPdf ? "Preparing..." : "Print"}
             </Button>
 
             <Button
               variant="outline"
               onClick={handleDownloadPdf}
               loading={downloadingPdf}
+              disabled={busy}
               type="button"
               title="Download PDF"
               className="gap-1.5 border-border hover:border-gold hover:text-gold"
             >
-              <Download className={`h-4 w-4 text-muted ${downloadingPdf ? "animate-bounce" : ""}`} />
-              PDF
+              {!downloadingPdf && <Download className="h-4 w-4 text-muted" />}
+              {downloadingPdf ? "Downloading..." : "PDF"}
             </Button>
 
             <div className="h-6 w-px bg-border mx-1" />
@@ -673,6 +705,7 @@ export const InvoiceFormPage = () => {
             <Button
               variant="outline"
               loading={saveMutation.isPending}
+              disabled={busy}
               onClick={() => onSave()}
               type="button"
               data-shortcut="save"
@@ -685,6 +718,7 @@ export const InvoiceFormPage = () => {
             <Button
               variant="outline"
               loading={saveAndNewMutation.isPending}
+              disabled={busy}
               onClick={() => onSaveAndNew()}
               type="button"
               data-shortcut="save-new"
@@ -697,6 +731,7 @@ export const InvoiceFormPage = () => {
             <Button
               className="bg-gold hover:bg-gold-light text-white font-semibold shadow-sm"
               loading={saveAndCloseMutation.isPending}
+              disabled={busy}
               onClick={() => onSaveAndClose()}
               type="button"
               data-shortcut="save-close"
@@ -1014,24 +1049,27 @@ export const InvoiceFormPage = () => {
             <Button
               variant="outline"
               onClick={handlePrintPdf}
+              loading={printingPdf}
+              disabled={busy}
               type="button"
               title="Print Invoice"
               className="gap-1.5 border-border hover:border-gold hover:text-gold"
             >
-              <Printer className="h-4 w-4 text-muted" />
-              Print
+              {!printingPdf && <Printer className="h-4 w-4 text-muted" />}
+              {printingPdf ? "Preparing..." : "Print"}
             </Button>
 
             <Button
               variant="outline"
               onClick={handleDownloadPdf}
               loading={downloadingPdf}
+              disabled={busy}
               type="button"
               title="Download PDF"
               className="gap-1.5 border-border hover:border-gold hover:text-gold"
             >
-              <Download className={`h-4 w-4 text-muted ${downloadingPdf ? "animate-bounce" : ""}`} />
-              PDF
+              {!downloadingPdf && <Download className="h-4 w-4 text-muted" />}
+              {downloadingPdf ? "Downloading..." : "PDF"}
             </Button>
           </div>
 
@@ -1039,6 +1077,7 @@ export const InvoiceFormPage = () => {
             <Button
               variant="outline"
               loading={saveMutation.isPending}
+              disabled={busy}
               onClick={() => onSave()}
               type="button"
               title="Save (Ctrl+S)"
@@ -1050,6 +1089,7 @@ export const InvoiceFormPage = () => {
             <Button
               variant="outline"
               loading={saveAndNewMutation.isPending}
+              disabled={busy}
               onClick={() => onSaveAndNew()}
               type="button"
               title="Save and New (Ctrl+Enter)"
@@ -1061,6 +1101,7 @@ export const InvoiceFormPage = () => {
             <Button
               className="bg-gold hover:bg-gold-light text-white font-semibold shadow-sm"
               loading={saveAndCloseMutation.isPending}
+              disabled={busy}
               onClick={() => onSaveAndClose()}
               type="button"
               title="Save and Close (Shift+Ctrl+Enter)"
