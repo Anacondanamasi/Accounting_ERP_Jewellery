@@ -983,6 +983,10 @@ model ReconciliationItem {
   reconciliationId Int
   transactionType  String         // "JOURNAL_LINE" | "BANK_TXN" | "FEED_LINE"
   transactionId    Int
+  journalEntryId   Int?
+  txnDate          DateTime?
+  reference        String?
+  narration        String?
   amount           Float
   direction        String         // "DEPOSIT" | "PAYMENT"
   clearedAt        DateTime       @default(now())

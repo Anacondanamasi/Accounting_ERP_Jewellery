@@ -26,6 +26,9 @@ import {
   bankingService,
   type BankAccount,
   type ReconciliationHistoryRow,
+  type ReconciliationReportData,
+  type ReconciliationReportTransaction,
+  type DiscrepancyChangeType,
   type ReconcileSessionData,
   type ReconcileBookItem,
 } from "@/services/bankingService";
@@ -53,9 +56,13 @@ export const BankReconciliationPage = () => {
   const [itemTab, setItemTab] = useState<"ALL" | "PAYMENTS" | "DEPOSITS">("ALL");
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Modals
+  // Modals & Report Filters
   const [showDiscrepancyModal, setShowDiscrepancyModal] = useState(false);
   const [selectedReportRow, setSelectedReportRow] = useState<ReconciliationHistoryRow | null>(null);
+  const [reportSectionTab, setReportSectionTab] = useState<
+    "ALL" | "DISCREPANCIES" | "CLEARED_DEPOSITS" | "CLEARED_PAYMENTS" | "UNCLEARED"
+  >("ALL");
+  const [reportSearchQuery, setReportSearchQuery] = useState("");
 
   // Accounts list query
   const { data: accounts = [], isLoading: accountsLoading } = useQuery({
@@ -84,6 +91,256 @@ export const BankReconciliationPage = () => {
     queryFn: () => bankingService.getReconciliationHistory(accountId),
     enabled: Boolean(accountId),
   });
+
+  // Full QBO-Style Reconciliation Report Query
+  const {
+    data: reportData,
+    isLoading: reportLoading,
+    isError: reportError,
+    refetch: refetchReport,
+  } = useQuery({
+    queryKey: ["reconciliation-report", accountId, selectedReportRow?.id],
+    queryFn: () => bankingService.getReconciliationReport(accountId, selectedReportRow!.id),
+    enabled: Boolean(accountId && selectedReportRow?.id),
+  });
+
+  const escapeHtml = (value: unknown) =>
+    String(value ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+
+  const getChangeLabel = (changeType: DiscrepancyChangeType) => {
+    const labels: Record<DiscrepancyChangeType, { label: string; cls: string }> = {
+      DELETED: { label: "Deleted", cls: "bg-red-100 text-red-800 border-red-200" },
+      VOIDED: { label: "Voided / Reversed", cls: "bg-red-100 text-red-800 border-red-200" },
+      DIRECTION_CHANGED: { label: "Dr/Cr Swapped", cls: "bg-red-100 text-red-800 border-red-200" },
+      AMOUNT_CHANGED: { label: "Amount Changed", cls: "bg-amber-100 text-amber-800 border-amber-200" },
+      DATE_CHANGED: { label: "Date Changed", cls: "bg-amber-100 text-amber-800 border-amber-200" },
+      UNRECONCILED: { label: "Unreconciled", cls: "bg-amber-100 text-amber-800 border-amber-200" },
+      MODIFIED: { label: "Modified", cls: "bg-amber-100 text-amber-800 border-amber-200" },
+      VOIDED_IN_PERIOD: { label: "Voided in Period", cls: "bg-red-100 text-red-800 border-red-200" },
+      BACKDATED_ADDED: { label: "Backdated Entry", cls: "bg-blue-100 text-blue-800 border-blue-200" },
+      MODIFIED_IN_PERIOD: { label: "Edited in Period", cls: "bg-slate-100 text-slate-700 border-slate-200" },
+    };
+    return labels[changeType] || { label: changeType, cls: "bg-slate-100 text-slate-700 border-slate-200" };
+  };
+
+  const handlePrintReport = (report: ReconciliationReportData) => {
+    const win = window.open("", "_blank", "width=1024,height=768");
+    if (!win) {
+      window.print();
+      return;
+    }
+
+    const renderTxnRows = (rows: ReconciliationReportTransaction[], emptyMsg: string) => {
+      if (rows.length === 0) {
+        return `<tr><td colspan="5" style="text-align:center;color:#64748b;padding:10px;">${escapeHtml(emptyMsg)}</td></tr>`;
+      }
+      return rows
+        .map(
+          (r) => `
+          <tr>
+            <td>${escapeHtml(formatDate(r.date))}</td>
+            <td>${escapeHtml(r.reference || r.sourceType)}</td>
+            <td>${escapeHtml(r.payeeOrParty || "—")}</td>
+            <td>${escapeHtml(r.narration)}${
+            r.status !== "CLEARED" && r.status !== "UNCLEARED"
+              ? ` <span style="color:#b91c1c;font-weight:600;">[${escapeHtml(r.status)}]</span>`
+              : ""
+          }</td>
+            <td style="text-align:right;font-family:monospace;">${escapeHtml(formatCurrency(r.amount))}</td>
+          </tr>`
+        )
+        .join("");
+    };
+
+    const discrepanciesHtml =
+      report.discrepancies.length > 0
+        ? `
+        <div class="section">
+          <h3 style="color:#b91c1c;">Changes &amp; Discrepancies Since Reconciliation (${report.discrepancies.length})</h3>
+          <p class="note">Transactions modified, voided, unreconciled, backdated, or deleted after reconciliation on ${escapeHtml(
+            formatDate(report.reconciliation.reconciledAt || report.reconciliation.statementDate)
+          )}:</p>
+          <table>
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Change</th>
+                <th>Ref / Details</th>
+                <th class="num">Reconciled Amt</th>
+                <th class="num">Current Amt</th>
+                <th class="num">Balance Effect</th>
+                <th>Changed By / When</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${report.discrepancies
+                .map(
+                  (d) => `
+                <tr>
+                  <td>${escapeHtml(d.originalDate ? formatDate(d.originalDate) : "—")}${
+                    d.currentDate && d.currentDate !== d.originalDate ? `<br/><small>Now: ${escapeHtml(formatDate(d.currentDate))}</small>` : ""
+                  }</td>
+                  <td><strong>${escapeHtml(getChangeLabel(d.changeType).label)}</strong></td>
+                  <td>${escapeHtml(d.reference || "—")} — ${escapeHtml(d.narration)}<br/><small>${escapeHtml(d.details)}</small></td>
+                  <td class="num">${escapeHtml(formatCurrency(d.originalAmount))}</td>
+                  <td class="num">${escapeHtml(formatCurrency(d.currentAmount))}</td>
+                  <td class="num" style="color:${d.effectOnReconciledBalance < 0 ? "#b91c1c" : d.effectOnReconciledBalance > 0 ? "#047857" : "#475569"};font-weight:700;">
+                    ${d.effectOnReconciledBalance > 0 ? "+" : ""}${escapeHtml(formatCurrency(d.effectOnReconciledBalance))}
+                  </td>
+                  <td>${escapeHtml(d.changedBy || "Unknown")}${d.changedAt ? `<br/><small>${escapeHtml(formatDate(d.changedAt))}</small>` : ""}</td>
+                </tr>`
+                )
+                .join("")}
+            </tbody>
+            <tfoot>
+              <tr>
+                <td colspan="5"><strong>Net Effect on Reconciled Balance</strong></td>
+                <td class="num"><strong>${report.summary.totalDiscrepancyImpact > 0 ? "+" : ""}${escapeHtml(
+                  formatCurrency(report.summary.totalDiscrepancyImpact)
+                )}</strong></td>
+                <td></td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>`
+        : "";
+
+    const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Reconciliation Report - ${escapeHtml(report.reconciliation.bankAccount.bankName)} - ${escapeHtml(
+      formatDate(report.reconciliation.statementDate)
+    )}</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; color: #0f172a; margin: 24px; font-size: 12px; }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    h3 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; margin: 18px 0 8px; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; }
+    .meta { color: #475569; margin-bottom: 16px; line-height: 1.5; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
+    .card { border: 1px solid #cbd5e1; border-radius: 6px; padding: 12px; background: #f8fafc; }
+    .kv { display: flex; justify-content: space-between; padding: 3px 0; }
+    .kv.total { border-top: 1px solid #94a3b8; margin-top: 6px; padding-top: 6px; font-weight: 700; font-size: 13px; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 11px; }
+    th, td { border: 1px solid #e2e8f0; padding: 6px 8px; text-align: left; vertical-align: top; }
+    th { background: #f1f5f9; font-weight: 600; text-transform: uppercase; font-size: 10px; }
+    .num { text-align: right; font-family: monospace; white-space: nowrap; }
+    .note { color: #475569; font-size: 11px; margin: 0 0 8px; }
+    .section { page-break-inside: avoid; margin-bottom: 12px; }
+    @media print { body { margin: 12px; } }
+  </style>
+</head>
+<body>
+  <h1>Reconciliation Report</h1>
+  <div class="meta">
+    <div><strong>Account:</strong> ${escapeHtml(report.reconciliation.bankAccount.bankName)}${
+      report.reconciliation.bankAccount.accountName ? ` - ${escapeHtml(report.reconciliation.bankAccount.accountName)}` : ""
+    }${report.reconciliation.bankAccount.glAccountCode ? ` (${escapeHtml(report.reconciliation.bankAccount.glAccountCode)} - ${escapeHtml(report.reconciliation.bankAccount.glAccountName)})` : ""}</div>
+    <div><strong>Statement Ending Date:</strong> ${escapeHtml(formatDate(report.reconciliation.statementDate))} | <strong>Status:</strong> ${escapeHtml(
+      report.reconciliation.status
+    )}</div>
+    <div><strong>Reconciled On:</strong> ${escapeHtml(
+      formatDate(report.reconciliation.reconciledAt || report.reconciliation.statementDate)
+    )}${report.reconciliation.reconciledByName ? ` by ${escapeHtml(report.reconciliation.reconciledByName)}` : ""}</div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <strong style="display:block;margin-bottom:6px;text-transform:uppercase;font-size:11px;">Statement Summary</strong>
+      <div class="kv"><span>Beginning Balance</span><span>${escapeHtml(formatCurrency(report.summary.beginningBalance))}</span></div>
+      <div class="kv"><span>Cleared Deposits &amp; Credits (${report.summary.clearedDepositsCount})</span><span>+${escapeHtml(
+      formatCurrency(report.summary.clearedDepositsAmount)
+    )}</span></div>
+      <div class="kv"><span>Cleared Checks &amp; Payments (${report.summary.clearedPaymentsCount})</span><span>-${escapeHtml(
+      formatCurrency(report.summary.clearedPaymentsAmount)
+    )}</span></div>
+      <div class="kv total"><span>Cleared Balance</span><span>${escapeHtml(formatCurrency(report.summary.clearedBalance))}</span></div>
+      <div class="kv total"><span>Statement Ending Balance</span><span>${escapeHtml(formatCurrency(report.summary.statementEndingBalance))}</span></div>
+      ${
+        Math.abs(report.summary.autoAdjustmentAmount) > 0.01
+          ? `<div class="kv" style="color:#6b21a8;"><span>Auto-Adjustment (${escapeHtml(
+              report.reconciliation.autoAdjustmentEntryNo || "REC"
+            )})</span><span>${escapeHtml(formatCurrency(report.summary.autoAdjustmentAmount))}</span></div>`
+          : ""
+      }
+    </div>
+    <div class="card">
+      <strong style="display:block;margin-bottom:6px;text-transform:uppercase;font-size:11px;">Register Summary (as of Statement Date)</strong>
+      <div class="kv"><span>Cleared Balance</span><span>${escapeHtml(formatCurrency(report.summary.clearedBalance))}</span></div>
+      <div class="kv"><span>Uncleared Deposits in Transit (${report.summary.unclearedDepositsCount})</span><span>+${escapeHtml(
+      formatCurrency(report.summary.unclearedDepositsAmount)
+    )}</span></div>
+      <div class="kv"><span>Uncleared Checks &amp; Payments (${report.summary.unclearedPaymentsCount})</span><span>-${escapeHtml(
+      formatCurrency(report.summary.unclearedPaymentsAmount)
+    )}</span></div>
+      <div class="kv total"><span>Register Balance as of ${escapeHtml(formatDate(report.reconciliation.statementDate))}</span><span>${escapeHtml(
+      formatCurrency(report.summary.registerEndingBalanceAsOfStatementDate)
+    )}</span></div>
+    </div>
+  </div>
+
+  ${discrepanciesHtml}
+
+  <div class="section">
+    <h3>Cleared Deposits and Other Credits (${report.clearedDeposits.length}) — ${escapeHtml(
+      formatCurrency(report.summary.clearedDepositsAmount)
+    )}</h3>
+    <table>
+      <thead><tr><th>Date</th><th>Ref / Type</th><th>Payee / Party</th><th>Narration</th><th class="num">Amount</th></tr></thead>
+      <tbody>${renderTxnRows(report.clearedDeposits, "No cleared deposits")}</tbody>
+    </table>
+  </div>
+
+  <div class="section">
+    <h3>Cleared Checks and Payments (${report.clearedPayments.length}) — ${escapeHtml(
+      formatCurrency(report.summary.clearedPaymentsAmount)
+    )}</h3>
+    <table>
+      <thead><tr><th>Date</th><th>Ref / Type</th><th>Payee / Party</th><th>Narration</th><th class="num">Amount</th></tr></thead>
+      <tbody>${renderTxnRows(report.clearedPayments, "No cleared payments")}</tbody>
+    </table>
+  </div>
+
+  <div class="section">
+    <h3>Uncleared Transactions as of ${escapeHtml(formatDate(report.reconciliation.statementDate))} (${
+      report.unclearedDeposits.length + report.unclearedPayments.length
+    })</h3>
+    <table>
+      <thead><tr><th>Date</th><th>Ref / Type</th><th>Direction</th><th>Narration</th><th class="num">Amount</th></tr></thead>
+      <tbody>
+        ${
+          report.unclearedDeposits.length + report.unclearedPayments.length === 0
+            ? `<tr><td colspan="5" style="text-align:center;color:#64748b;padding:10px;">No uncleared transactions as of statement date</td></tr>`
+            : [...report.unclearedDeposits, ...report.unclearedPayments]
+                .sort((a, b) => a.date.localeCompare(b.date))
+                .map(
+                  (r) => `
+                  <tr>
+                    <td>${escapeHtml(formatDate(r.date))}</td>
+                    <td>${escapeHtml(r.reference || r.sourceType)}</td>
+                    <td>${r.direction === "DEPOSIT" ? "Deposit (+)" : "Payment (-)"}</td>
+                    <td>${escapeHtml(r.narration)}</td>
+                    <td class="num">${escapeHtml(formatCurrency(r.amount))}</td>
+                  </tr>`
+                )
+                .join("")
+        }
+      </tbody>
+    </table>
+  </div>
+</body>
+</html>`;
+
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+    win.focus();
+    setTimeout(() => win.print(), 250);
+  };
 
   // Calculate default beginning balance from previous reconciled session or account opening balance
   const previousReconciled = useMemo(
@@ -737,7 +994,8 @@ export const BankReconciliationPage = () => {
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-xs text-muted">
                             {row.reconciledAt ? formatDate(row.reconciledAt) : "—"}
-                            {row.reconciledBy && ` by ${row.reconciledBy}`}
+                            {(row.reconciledByName || row.reconciledBy) &&
+                              ` by ${row.reconciledByName || row.reconciledBy}`}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-right font-medium text-charcoal">
                             {formatCurrency(row.endingBalance)}
@@ -759,24 +1017,39 @@ export const BankReconciliationPage = () => {
                             )}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-center">
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
-                                row.status === "RECONCILED"
-                                  ? "bg-emerald-100 text-emerald-800"
-                                  : row.status === "UNDONE"
-                                  ? "bg-slate-100 text-muted line-through"
-                                  : "bg-amber-100 text-amber-800"
-                              }`}
-                            >
-                              {row.status}
-                            </span>
+                            <div className="inline-flex flex-col items-center gap-1">
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
+                                  row.status === "RECONCILED"
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : row.status === "UNDONE"
+                                    ? "bg-slate-100 text-muted line-through"
+                                    : "bg-amber-100 text-amber-800"
+                                }`}
+                              >
+                                {row.status}
+                              </span>
+                              {row.discrepancyCount && row.discrepancyCount > 0 ? (
+                                <span
+                                  title="Transactions in this reconciled period were modified or deleted after reconciliation"
+                                  className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-700"
+                                >
+                                  <ShieldAlert className="h-3 w-3" />
+                                  {row.discrepancyCount} change{row.discrepancyCount > 1 ? "s" : ""}
+                                </span>
+                              ) : null}
+                            </div>
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-right">
                             <div className="flex items-center justify-end gap-2">
                               <Button
                                 variant="outline"
                                 size="sm"
-                                onClick={() => setSelectedReportRow(row)}
+                                onClick={() => {
+                                  setReportSectionTab("ALL");
+                                  setReportSearchQuery("");
+                                  setSelectedReportRow(row);
+                                }}
                               >
                                 <FileText className="mr-1 h-3.5 w-3.5" />
                                 Report
@@ -871,77 +1144,553 @@ export const BankReconciliationPage = () => {
       {/* ================= RECONCILIATION STATEMENT REPORT MODAL ================= */}
       {selectedReportRow && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-card border border-border bg-card p-6 shadow-elevated">
-            <div className="flex items-center justify-between border-b border-border pb-4">
+          <div className="flex max-h-[92vh] w-full max-w-5xl flex-col rounded-card border border-border bg-card shadow-elevated">
+            {/* Modal Header */}
+            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border px-6 py-4">
               <div>
-                <h3 className="text-lg font-bold text-charcoal">Reconciliation Report</h3>
-                <p className="text-xs text-muted">
-                  Statement Ending Date: {formatDate(selectedReportRow.statementDate)}
+                <div className="flex items-center gap-2">
+                  <h3 className="text-lg font-bold text-charcoal">Reconciliation Report</h3>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
+                      selectedReportRow.status === "RECONCILED"
+                        ? "bg-emerald-100 text-emerald-800"
+                        : selectedReportRow.status === "UNDONE"
+                        ? "bg-slate-100 text-muted line-through"
+                        : "bg-amber-100 text-amber-800"
+                    }`}
+                  >
+                    {selectedReportRow.status}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-xs text-muted">
+                  {reportData?.reconciliation.bankAccount.bankName || selectedAccount?.bankName}
+                  {(reportData?.reconciliation.bankAccount.accountName || selectedAccount?.accountName) &&
+                    ` — ${reportData?.reconciliation.bankAccount.accountName || selectedAccount?.accountName}`}
+                  {reportData?.reconciliation.bankAccount.glAccountCode &&
+                    ` (${reportData.reconciliation.bankAccount.glAccountCode} • ${reportData.reconciliation.bankAccount.glAccountName})`}
+                </p>
+                <p className="mt-0.5 text-xs text-muted">
+                  Statement Ending Date: <strong>{formatDate(selectedReportRow.statementDate)}</strong>
+                  {reportData?.reconciliation.reconciledPeriodStart && (
+                    <>
+                      {" "}
+                      • Period after {formatDate(reportData.reconciliation.reconciledPeriodStart)}
+                    </>
+                  )}
                 </p>
               </div>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => window.print()}
-              >
-                <Printer className="mr-1 h-3.5 w-3.5" />
-                Print Report
-              </Button>
-            </div>
 
-            <div className="my-6 space-y-4">
-              <div className="rounded-card border border-border bg-slate-50 p-4">
-                <div className="text-xs font-semibold uppercase text-muted mb-2">Statement Summary</div>
-                <div className="space-y-1.5 text-sm">
-                  <div className="flex justify-between">
-                    <span className="text-muted">Beginning Balance:</span>
-                    <span className="font-medium">{formatCurrency(selectedReportRow.beginningBalance)}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-muted">
-                      Cleared Deposits ({selectedReportRow.clearedDepositsCount || 0}):
-                    </span>
-                    <span className="font-medium text-emerald-700">
-                      +{formatCurrency(selectedReportRow.clearedDepositsAmount || 0)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-muted">
-                      Cleared Payments ({selectedReportRow.clearedPaymentsCount || 0}):
-                    </span>
-                    <span className="font-medium text-crimson">
-                      -{formatCurrency(selectedReportRow.clearedPaymentsAmount || 0)}
-                    </span>
-                  </div>
-                  <div className="border-t border-border pt-2 flex justify-between font-bold text-base text-charcoal">
-                    <span>Statement Ending Balance:</span>
-                    <span>{formatCurrency(selectedReportRow.endingBalance)}</span>
-                  </div>
-                </div>
-              </div>
-
-              {selectedReportRow.autoAdjustmentAmount && Math.abs(selectedReportRow.autoAdjustmentAmount) > 0.01 && (
-                <div className="rounded-card border border-purple-200 bg-purple-50 p-3 text-xs text-purple-900">
-                  <strong>Auto-Adjustment Posted:</strong> ₹
-                  {formatCurrency(selectedReportRow.autoAdjustmentAmount)} was posted to the
-                  Reconciliation Discrepancies ledger account to balance this statement.
-                </div>
-              )}
-
-              <div className="text-xs text-muted">
-                Reconciliation completed on{" "}
-                <strong>{formatDate(selectedReportRow.reconciledAt || selectedReportRow.statementDate)}</strong>
-                {selectedReportRow.reconciledBy && ` by ${selectedReportRow.reconciledBy}`}.
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => refetchReport()}
+                  disabled={reportLoading}
+                >
+                  <RefreshCw className={`mr-1 h-3.5 w-3.5 ${reportLoading ? "animate-spin" : ""}`} />
+                  Refresh Audit
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={!reportData}
+                  onClick={() => reportData && handlePrintReport(reportData)}
+                >
+                  <Printer className="mr-1 h-3.5 w-3.5" />
+                  Print Report
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => setSelectedReportRow(null)}>
+                  Close
+                </Button>
               </div>
             </div>
 
-            <div className="flex justify-end border-t border-border pt-4">
-              <Button
-                variant="outline"
-                onClick={() => setSelectedReportRow(null)}
-              >
-                Close
-              </Button>
+            {/* Scrollable Body */}
+            <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
+              {reportLoading && !reportData ? (
+                <div className="py-16 text-center text-sm text-muted">
+                  Loading statement transactions and running QuickBooks discrepancy audit...
+                </div>
+              ) : reportError ? (
+                <div className="rounded-card border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+                  Failed to load full reconciliation report details.{" "}
+                  <button className="underline font-semibold" onClick={() => refetchReport()}>
+                    Retry
+                  </button>
+                </div>
+              ) : reportData ? (
+                <>
+                  {/* Post-Reconciliation Discrepancy Banner / Audit Table */}
+                  {reportData.discrepancies.length > 0 ? (
+                    <div className="rounded-card border border-red-300 bg-red-50/70 p-4 space-y-3">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="flex items-start gap-2.5">
+                          <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-red-700" />
+                          <div>
+                            <h4 className="text-sm font-bold text-red-900">
+                              Reconciliation Discrepancy Alert — {reportData.discrepancies.length} Post-Reconciliation{" "}
+                              {reportData.discrepancies.length === 1 ? "Change" : "Changes"} Detected
+                            </h4>
+                            <p className="mt-0.5 text-xs text-red-800">
+                              Transactions in this reconciled period were modified, voided, unreconciled, backdated, or
+                              deleted after reconciliation finished on{" "}
+                              <strong>
+                                {formatDate(
+                                  reportData.reconciliation.reconciledAt || reportData.reconciliation.statementDate
+                                )}
+                              </strong>
+                              . In QuickBooks Online logic, changes to cleared transactions alter your Beginning Balance
+                              for subsequent statements.
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="rounded-md border border-red-200 bg-white px-3 py-1.5 text-right">
+                          <div className="text-[10px] font-semibold uppercase text-red-700">
+                            Net Effect on Reconciled Balance
+                          </div>
+                          <div
+                            className={`text-sm font-bold font-mono ${
+                              reportData.summary.totalDiscrepancyImpact < 0
+                                ? "text-red-700"
+                                : reportData.summary.totalDiscrepancyImpact > 0
+                                ? "text-emerald-700"
+                                : "text-charcoal"
+                            }`}
+                          >
+                            {reportData.summary.totalDiscrepancyImpact > 0 ? "+" : ""}
+                            {formatCurrency(reportData.summary.totalDiscrepancyImpact)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="overflow-x-auto rounded border border-red-200 bg-white">
+                        <table className="w-full text-left text-xs">
+                          <thead className="border-b border-red-100 bg-red-50/60 text-[11px] font-semibold uppercase text-red-900">
+                            <tr>
+                              <th className="px-3 py-2">Txn Date</th>
+                              <th className="px-3 py-2">Change Type</th>
+                              <th className="px-3 py-2">Ref / Narration &amp; Reason</th>
+                              <th className="px-3 py-2 text-right">Reconciled Amt</th>
+                              <th className="px-3 py-2 text-right">Current Amt</th>
+                              <th className="px-3 py-2 text-right">Balance Effect</th>
+                              <th className="px-3 py-2">Changed By / When</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-red-100">
+                            {reportData.discrepancies.map((d) => {
+                              const badge = getChangeLabel(d.changeType);
+                              return (
+                                <tr key={d.id} className="hover:bg-red-50/30">
+                                  <td className="whitespace-nowrap px-3 py-2 text-charcoal">
+                                    <div>{d.originalDate ? formatDate(d.originalDate) : "—"}</div>
+                                    {d.currentDate && d.currentDate !== d.originalDate && (
+                                      <div className="text-[10px] text-red-700">
+                                        Now: {formatDate(d.currentDate)}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="whitespace-nowrap px-3 py-2">
+                                    <span
+                                      className={`inline-block rounded-full border px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}
+                                    >
+                                      {badge.label}
+                                    </span>
+                                  </td>
+                                  <td className="px-3 py-2">
+                                    <div className="font-medium text-charcoal">
+                                      {d.reference ? `${d.reference} — ` : ""}
+                                      {d.narration}
+                                    </div>
+                                    <div className="text-[11px] text-muted">{d.details}</div>
+                                  </td>
+                                  <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-charcoal">
+                                    {formatCurrency(d.originalAmount)}
+                                    {d.originalDirection && (
+                                      <span className="ml-1 text-[10px] text-muted">
+                                        ({d.originalDirection === "DEPOSIT" ? "Cr/Dep" : "Dr/Pmt"})
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-charcoal">
+                                    {formatCurrency(d.currentAmount)}
+                                  </td>
+                                  <td
+                                    className={`whitespace-nowrap px-3 py-2 text-right font-mono font-bold ${
+                                      d.effectOnReconciledBalance < 0
+                                        ? "text-red-700"
+                                        : d.effectOnReconciledBalance > 0
+                                        ? "text-emerald-700"
+                                        : "text-muted"
+                                    }`}
+                                  >
+                                    {d.effectOnReconciledBalance > 0 ? "+" : ""}
+                                    {formatCurrency(d.effectOnReconciledBalance)}
+                                  </td>
+                                  <td className="whitespace-nowrap px-3 py-2 text-[11px] text-muted">
+                                    <div className="font-medium text-charcoal">{d.changedBy || "System / Ledger"}</div>
+                                    {d.changedAt && <div>{formatDate(d.changedAt)}</div>}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2 rounded-card border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900">
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+                      <span>
+                        <strong>Reconciliation Integrity Verified:</strong> No transactions in this reconciled period
+                        have been modified or deleted since reconciliation was completed.
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Statement Summary & Book Register Summary Grid */}
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                    <div className="rounded-card border border-border bg-slate-50 p-4">
+                      <div className="mb-2.5 text-xs font-semibold uppercase tracking-wide text-muted">
+                        Statement Summary
+                      </div>
+                      <div className="space-y-1.5 text-sm">
+                        <div className="flex justify-between">
+                          <span className="text-muted">Beginning Balance:</span>
+                          <span className="font-mono font-medium">
+                            {formatCurrency(reportData.summary.beginningBalance)}
+                          </span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-muted">
+                            Cleared Deposits &amp; Other Credits ({reportData.summary.clearedDepositsCount}):
+                          </span>
+                          <span className="font-mono font-medium text-emerald-700">
+                            +{formatCurrency(reportData.summary.clearedDepositsAmount)}
+                          </span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-muted">
+                            Cleared Checks &amp; Payments ({reportData.summary.clearedPaymentsCount}):
+                          </span>
+                          <span className="font-mono font-medium text-crimson">
+                            -{formatCurrency(reportData.summary.clearedPaymentsAmount)}
+                          </span>
+                        </div>
+                        <div className="flex justify-between border-t border-border pt-2 font-semibold text-charcoal">
+                          <span>Cleared Balance:</span>
+                          <span className="font-mono">{formatCurrency(reportData.summary.clearedBalance)}</span>
+                        </div>
+                        <div className="flex justify-between font-bold text-base text-charcoal">
+                          <span>Statement Ending Balance:</span>
+                          <span className="font-mono">
+                            {formatCurrency(reportData.summary.statementEndingBalance)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="rounded-card border border-border bg-slate-50 p-4">
+                      <div className="mb-2.5 text-xs font-semibold uppercase tracking-wide text-muted">
+                        Register / Book Summary (as of {formatDate(reportData.reconciliation.statementDate)})
+                      </div>
+                      <div className="space-y-1.5 text-sm">
+                        <div className="flex justify-between">
+                          <span className="text-muted">Cleared Balance (as of Reconciliation):</span>
+                          <span className="font-mono font-medium">
+                            {formatCurrency(reportData.summary.clearedBalance)}
+                          </span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-muted">
+                            Uncleared Deposits in Transit ({reportData.summary.unclearedDepositsCount}):
+                          </span>
+                          <span className="font-mono font-medium text-emerald-700">
+                            +{formatCurrency(reportData.summary.unclearedDepositsAmount)}
+                          </span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-muted">
+                            Uncleared Checks &amp; Payments ({reportData.summary.unclearedPaymentsCount}):
+                          </span>
+                          <span className="font-mono font-medium text-crimson">
+                            -{formatCurrency(reportData.summary.unclearedPaymentsAmount)}
+                          </span>
+                        </div>
+                        <div className="flex justify-between border-t border-border pt-2 font-bold text-charcoal">
+                          <span>Register Balance as of Statement Date:</span>
+                          <span className="font-mono">
+                            {formatCurrency(reportData.summary.registerEndingBalanceAsOfStatementDate)}
+                          </span>
+                        </div>
+                        {Math.abs(reportData.summary.totalDiscrepancyImpact) > 0.01 && (
+                          <div className="flex justify-between text-xs font-semibold text-red-700">
+                            <span>Current Reconciled Balance After Changes:</span>
+                            <span className="font-mono">
+                              {formatCurrency(reportData.summary.currentReconciledBalanceAfterChanges)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {Math.abs(reportData.summary.autoAdjustmentAmount) > 0.01 && (
+                    <div className="rounded-card border border-purple-200 bg-purple-50 p-3 text-xs text-purple-900">
+                      <strong>Auto-Adjustment Posted:</strong>{" "}
+                      {formatCurrency(reportData.summary.autoAdjustmentAmount)} was posted to the Reconciliation
+                      Discrepancies ledger account to balance this statement
+                      {reportData.reconciliation.autoAdjustmentEntryNo
+                        ? ` (Entry #${reportData.reconciliation.autoAdjustmentEntryNo})`
+                        : ""}
+                      .
+                    </div>
+                  )}
+
+                  {/* Transaction Section Filter Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          { id: "ALL", label: "All Sections" },
+                          {
+                            id: "CLEARED_DEPOSITS",
+                            label: `Cleared Deposits (${reportData.clearedDeposits.length})`,
+                          },
+                          {
+                            id: "CLEARED_PAYMENTS",
+                            label: `Cleared Payments (${reportData.clearedPayments.length})`,
+                          },
+                          {
+                            id: "UNCLEARED",
+                            label: `Uncleared (${
+                              reportData.unclearedDeposits.length + reportData.unclearedPayments.length
+                            })`,
+                          },
+                          ...(reportData.discrepancies.length > 0
+                            ? [
+                                {
+                                  id: "DISCREPANCIES" as const,
+                                  label: `Discrepancies (${reportData.discrepancies.length})`,
+                                },
+                              ]
+                            : []),
+                        ] as Array<{
+                          id: "ALL" | "DISCREPANCIES" | "CLEARED_DEPOSITS" | "CLEARED_PAYMENTS" | "UNCLEARED";
+                          label: string;
+                        }>
+                      ).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setReportSectionTab(tab.id)}
+                          className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                            reportSectionTab === tab.id
+                              ? "bg-charcoal text-white"
+                              : "bg-slate-100 text-muted hover:bg-slate-200 hover:text-charcoal"
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="relative w-full sm:w-64">
+                      <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted" />
+                      <Input
+                        value={reportSearchQuery}
+                        onChange={(e) => setReportSearchQuery(e.target.value)}
+                        placeholder="Filter transactions..."
+                        className="h-8 pl-8 text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Transaction Tables */}
+                  {(() => {
+                    const q = reportSearchQuery.trim().toLowerCase();
+                    const filterRows = (rows: ReconciliationReportTransaction[]) =>
+                      !q
+                        ? rows
+                        : rows.filter(
+                            (r) =>
+                              r.date.toLowerCase().includes(q) ||
+                              (r.reference || "").toLowerCase().includes(q) ||
+                              (r.payeeOrParty || "").toLowerCase().includes(q) ||
+                              r.narration.toLowerCase().includes(q) ||
+                              String(r.amount).includes(q)
+                          );
+
+                    const renderTxnSection = (
+                      title: string,
+                      rows: ReconciliationReportTransaction[],
+                      totalAmount: number,
+                      tone: "deposit" | "payment" | "uncleared",
+                      emptyText: string
+                    ) => {
+                      const filtered = filterRows(rows);
+                      return (
+                        <div className="overflow-hidden rounded-card border border-border">
+                          <div className="flex items-center justify-between border-b border-border bg-slate-50 px-4 py-2.5">
+                            <h4 className="text-xs font-bold uppercase tracking-wide text-charcoal">
+                              {title} ({filtered.length})
+                            </h4>
+                            <span
+                              className={`font-mono text-xs font-bold ${
+                                tone === "deposit"
+                                  ? "text-emerald-700"
+                                  : tone === "payment"
+                                  ? "text-crimson"
+                                  : "text-charcoal"
+                              }`}
+                            >
+                              {tone === "deposit" ? "+" : tone === "payment" ? "-" : ""}
+                              {formatCurrency(totalAmount)}
+                            </span>
+                          </div>
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-left text-xs">
+                              <thead className="border-b border-border bg-white text-[11px] font-semibold uppercase text-muted">
+                                <tr>
+                                  <th className="px-3 py-2">Date</th>
+                                  <th className="px-3 py-2">Ref / Source</th>
+                                  <th className="px-3 py-2">Payee / Narration</th>
+                                  <th className="px-3 py-2 text-center">Audit Status</th>
+                                  <th className="px-3 py-2 text-right">Amount</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-border bg-white">
+                                {filtered.length === 0 ? (
+                                  <tr>
+                                    <td colSpan={5} className="py-6 text-center text-muted">
+                                      {emptyText}
+                                    </td>
+                                  </tr>
+                                ) : (
+                                  filtered.map((tx) => (
+                                    <tr
+                                      key={`${tx.sourceType}-${tx.id}-${tx.transactionId}`}
+                                      className={
+                                        tx.status !== "CLEARED" && tx.status !== "UNCLEARED"
+                                          ? "bg-red-50/40"
+                                          : "hover:bg-slate-50"
+                                      }
+                                    >
+                                      <td className="whitespace-nowrap px-3 py-2 text-charcoal">
+                                        {formatDate(tx.date)}
+                                      </td>
+                                      <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-charcoal">
+                                        {tx.reference || `${tx.sourceType} #${tx.transactionId}`}
+                                      </td>
+                                      <td className="px-3 py-2 text-charcoal">
+                                        {tx.payeeOrParty && (
+                                          <span className="mr-1.5 font-semibold">{tx.payeeOrParty}:</span>
+                                        )}
+                                        <span>{tx.narration}</span>
+                                        {tx.status !== "CLEARED" &&
+                                          tx.status !== "UNCLEARED" &&
+                                          tx.currentAmount != null &&
+                                          Math.abs(tx.currentAmount - tx.amount) > 0.01 && (
+                                            <div className="text-[10px] font-semibold text-red-700">
+                                              Current ledger amount: {formatCurrency(tx.currentAmount)}
+                                            </div>
+                                          )}
+                                      </td>
+                                      <td className="whitespace-nowrap px-3 py-2 text-center">
+                                        {tx.status === "CLEARED" ? (
+                                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                                            Cleared
+                                          </span>
+                                        ) : tx.status === "UNCLEARED" ? (
+                                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                                            {tx.direction === "DEPOSIT" ? "In Transit" : "Outstanding"}
+                                          </span>
+                                        ) : (
+                                          <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-semibold text-red-800">
+                                            {tx.status.replace("_", " ")}
+                                          </span>
+                                        )}
+                                      </td>
+                                      <td
+                                        className={`whitespace-nowrap px-3 py-2 text-right font-mono font-semibold ${
+                                          tx.direction === "DEPOSIT" ? "text-emerald-700" : "text-charcoal"
+                                        }`}
+                                      >
+                                        {tx.direction === "PAYMENT" && tone === "uncleared" ? "-" : ""}
+                                        {formatCurrency(tx.amount)}
+                                      </td>
+                                    </tr>
+                                  ))
+                                )}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      );
+                    };
+
+                    const unclearedCombined = [...reportData.unclearedDeposits, ...reportData.unclearedPayments].sort(
+                      (a, b) => a.date.localeCompare(b.date)
+                    );
+                    const unclearedNet =
+                      reportData.summary.unclearedDepositsAmount - reportData.summary.unclearedPaymentsAmount;
+
+                    return (
+                      <div className="space-y-4">
+                        {(reportSectionTab === "ALL" || reportSectionTab === "CLEARED_DEPOSITS") &&
+                          renderTxnSection(
+                            "Cleared Deposits and Other Credits",
+                            reportData.clearedDeposits,
+                            reportData.summary.clearedDepositsAmount,
+                            "deposit",
+                            "No cleared deposits match your filter."
+                          )}
+
+                        {(reportSectionTab === "ALL" || reportSectionTab === "CLEARED_PAYMENTS") &&
+                          renderTxnSection(
+                            "Cleared Checks and Payments",
+                            reportData.clearedPayments,
+                            reportData.summary.clearedPaymentsAmount,
+                            "payment",
+                            "No cleared payments match your filter."
+                          )}
+
+                        {(reportSectionTab === "ALL" || reportSectionTab === "UNCLEARED") &&
+                          renderTxnSection(
+                            `Uncleared Transactions as of ${formatDate(reportData.reconciliation.statementDate)}`,
+                            unclearedCombined,
+                            unclearedNet,
+                            "uncleared",
+                            "No uncleared transactions as of this statement date."
+                          )}
+                      </div>
+                    );
+                  })()}
+
+                  <div className="border-t border-border pt-3 text-xs text-muted">
+                    Reconciliation completed on{" "}
+                    <strong>
+                      {formatDate(
+                        reportData.reconciliation.reconciledAt || reportData.reconciliation.statementDate
+                      )}
+                    </strong>
+                    {(reportData.reconciliation.reconciledByName || reportData.reconciliation.reconciledBy) && (
+                      <>
+                        {" "}
+                        by{" "}
+                        <strong>
+                          {reportData.reconciliation.reconciledByName || reportData.reconciliation.reconciledBy}
+                        </strong>
+                        {reportData.reconciliation.reconciledByEmail &&
+                          reportData.reconciliation.reconciledByName !==
+                            reportData.reconciliation.reconciledByEmail &&
+                          ` (${reportData.reconciliation.reconciledByEmail})`}
+                      </>
+                    )}
+                    .
+                  </div>
+                </>
+              ) : null}
             </div>
           </div>
         </div>

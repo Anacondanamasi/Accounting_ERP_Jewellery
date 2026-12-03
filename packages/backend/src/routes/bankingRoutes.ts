@@ -24,6 +24,7 @@ import {
   undoFeedLine,
   undoBatch,
   getReconciliationHistory,
+  getReconciliationReport,
   startReconciliation,
   updateReconciliationItems,
   finishReconciliation,
@@ -98,6 +99,7 @@ bankingRoutes.post("/:id/rules", createBankRule);
 
 // QBO / Xero Reconcile Engine
 bankingRoutes.get("/:id/reconcile/history", getReconciliationHistory);
+bankingRoutes.get("/:id/reconcile/:reconId/report", getReconciliationReport);
 bankingRoutes.post("/:id/reconcile/start", startReconciliation);
 bankingRoutes.post("/:id/reconcile/:reconId/items", updateReconciliationItems);
 bankingRoutes.post("/:id/reconcile/:reconId/finish", finishReconciliation);

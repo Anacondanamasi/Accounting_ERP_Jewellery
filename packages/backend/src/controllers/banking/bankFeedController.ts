@@ -224,6 +224,23 @@ export const getReconciliationHistory = async (req: Request, res: Response) => {
   return ok(res, history);
 };
 
+export const getReconciliationReport = async (req: Request, res: Response) => {
+  const companyId = getCompanyId(req);
+  const bankAccountId = Number(req.params.id);
+  const reconId = Number(req.params.reconId);
+
+  if (Number.isNaN(bankAccountId) || Number.isNaN(reconId)) {
+    return fail(res, 400, "INVALID_ID", "Valid bank account ID and reconciliation ID are required");
+  }
+
+  try {
+    const report = await ReconciliationService.getReport(companyId, bankAccountId, reconId);
+    return ok(res, report);
+  } catch (err: any) {
+    return fail(res, 404, "REPORT_NOT_FOUND", err.message || "Failed to load reconciliation report");
+  }
+};
+
 export const startReconciliation = async (req: Request, res: Response) => {
   const companyId = getCompanyId(req);
   const bankAccountId = Number(req.params.id);

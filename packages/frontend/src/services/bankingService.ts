@@ -109,10 +109,134 @@ export interface ReconciliationHistoryRow {
   autoAdjustmentJournalId?: number;
   status: "IN_PROGRESS" | "RECONCILED" | "UNDONE";
   reconciledBy?: string;
+  reconciledByName?: string | null;
+  reconciledByEmail?: string | null;
+  discrepancyCount?: number;
   reconciledAt?: string;
   statementAttachmentUrl?: string;
   reportPdfUrl?: string;
   notes?: string;
+}
+
+export type DiscrepancyChangeType =
+  | "DELETED"
+  | "VOIDED"
+  | "UNRECONCILED"
+  | "AMOUNT_CHANGED"
+  | "DIRECTION_CHANGED"
+  | "DATE_CHANGED"
+  | "MODIFIED"
+  | "BACKDATED_ADDED"
+  | "VOIDED_IN_PERIOD"
+  | "MODIFIED_IN_PERIOD";
+
+export interface ReconciliationReportTransaction {
+  id: number;
+  sourceType: "JOURNAL_LINE" | "FEED_LINE";
+  transactionId: number;
+  journalEntryId?: number | null;
+  date: string;
+  reference?: string;
+  payeeOrParty?: string;
+  narration: string;
+  amount: number;
+  direction: "DEPOSIT" | "PAYMENT";
+  clearedAt?: string;
+  status:
+    | "CLEARED"
+    | "UNCLEARED"
+    | "DELETED"
+    | "VOIDED"
+    | "UNRECONCILED"
+    | "AMOUNT_CHANGED"
+    | "DIRECTION_CHANGED"
+    | "DATE_CHANGED"
+    | "MODIFIED";
+  currentAmount?: number | null;
+  currentDate?: string | null;
+  currentDirection?: "DEPOSIT" | "PAYMENT" | null;
+  discrepancyImpact?: number;
+}
+
+export interface ReconciliationDiscrepancyRow {
+  id: string;
+  scope: "CLEARED_ITEM" | "PERIOD_ACTIVITY";
+  changeType: DiscrepancyChangeType;
+  sourceType: "JOURNAL_LINE" | "FEED_LINE" | "JOURNAL_ENTRY";
+  transactionId: number;
+  journalEntryId?: number | null;
+  originalDate?: string | null;
+  currentDate?: string | null;
+  reference?: string;
+  narration: string;
+  originalDirection?: "DEPOSIT" | "PAYMENT" | null;
+  currentDirection?: "DEPOSIT" | "PAYMENT" | null;
+  originalAmount: number;
+  currentAmount: number;
+  effectOnReconciledBalance: number;
+  changedAt?: string | null;
+  changedBy?: string | null;
+  details: string;
+}
+
+export interface ReconciliationReportData {
+  reconciliation: {
+    id: number;
+    status: "IN_PROGRESS" | "RECONCILED" | "UNDONE";
+    statementDate: string;
+    reconciledPeriodStart?: string | null;
+    reconciledAt?: string | null;
+    reconciledBy?: string | null;
+    reconciledByName?: string | null;
+    reconciledByEmail?: string | null;
+    beginningBalance: number;
+    endingBalance: number;
+    clearedBalance: number;
+    difference: number;
+    clearedDepositsCount: number;
+    clearedDepositsAmount: number;
+    clearedPaymentsCount: number;
+    clearedPaymentsAmount: number;
+    autoAdjustmentAmount: number;
+    autoAdjustmentJournalId?: number | null;
+    autoAdjustmentEntryNo?: string | null;
+    notes?: string | null;
+    bankAccount: {
+      id: number;
+      bankName: string;
+      accountName?: string | null;
+      accountNoMasked?: string | null;
+      glAccountId?: number | null;
+      glAccountCode?: string | null;
+      glAccountName?: string | null;
+      openingBalance: number;
+    };
+  };
+  summary: {
+    beginningBalance: number;
+    clearedDepositsCount: number;
+    clearedDepositsAmount: number;
+    clearedPaymentsCount: number;
+    clearedPaymentsAmount: number;
+    clearedBalance: number;
+    statementEndingBalance: number;
+    difference: number;
+    autoAdjustmentAmount: number;
+    unclearedDepositsCount: number;
+    unclearedDepositsAmount: number;
+    unclearedPaymentsCount: number;
+    unclearedPaymentsAmount: number;
+    registerEndingBalanceAsOfStatementDate: number;
+    discrepancyCount: number;
+    clearedDiscrepancyCount: number;
+    totalDiscrepancyImpact: number;
+    currentReconciledBalanceAfterChanges: number;
+  };
+  clearedDeposits: ReconciliationReportTransaction[];
+  clearedPayments: ReconciliationReportTransaction[];
+  unclearedDeposits: ReconciliationReportTransaction[];
+  unclearedPayments: ReconciliationReportTransaction[];
+  discrepancies: ReconciliationDiscrepancyRow[];
 }
 
 export interface ReconcileBookItem {
@@ -267,6 +391,10 @@ export const bankingService = {
   async getReconciliationHistory(id: number | string) {
     const response = await api.get(`/bank-accounts/${id}/reconcile/history`);
     return response.data.data as ReconciliationHistoryRow[];
+  },
+  async getReconciliationReport(id: number | string, reconId: number | string) {
+    const response = await api.get(`/bank-accounts/${id}/reconcile/${reconId}/report`);
+    return response.data.data as ReconciliationReportData;
   },
   async startReconciliation(id: number | string, payload: { statementDate: string; endingBalance: number }) {
     const response = await api.post(`/bank-accounts/${id}/reconcile/start`, payload);
