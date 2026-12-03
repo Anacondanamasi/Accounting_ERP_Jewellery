@@ -61,9 +61,14 @@ api.interceptors.response.use(
   async (error) => {
     const originalRequest = error.config;
     const status = error.response?.status;
+    const requestUrl = String(originalRequest?.url || "");
+    const isAuthEndpoint =
+      requestUrl.includes("/auth/login") ||
+      requestUrl.includes("/auth/register") ||
+      requestUrl.includes("/auth/refresh");
 
-    // On 401: attempt silent token refresh before logging out
-    if (status === 401 && !originalRequest._retry) {
+    // On 401 for authenticated requests: attempt silent token refresh before logging out
+    if (status === 401 && !isAuthEndpoint && originalRequest && !originalRequest._retry) {
       const { refreshToken, setAuth, user, companies, currentCompanyId } = useAuthStore.getState();
 
       // No refresh token → force logout immediately

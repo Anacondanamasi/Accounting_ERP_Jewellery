@@ -466,58 +466,59 @@ export const DEFAULT_ACCOUNTS: DefaultAccountDef[] = [
 
 export const ensureCompanyDefaultAccounts = async (companyId: number, actor = "system") => {
   // 1. Ensure Equity, Duties & Taxes and other default groups exist
-  const existingGroups = await prisma.accountGroup.findMany({
+  let existingGroups = await prisma.accountGroup.findMany({
     where: { companyId },
   });
+  const existingGroupKeys = new Set(existingGroups.map((g) => g.name.toLowerCase()));
+  const missingGroups = DEFAULT_GROUPS.filter((def) => !existingGroupKeys.has(def.name.toLowerCase()));
+
+  if (missingGroups.length > 0) {
+    await prisma.accountGroup.createMany({
+      data: missingGroups.map((def) => ({
+        companyId,
+        name: def.name,
+        heading: def.heading,
+        type: def.type,
+        sortOrder: def.sortOrder,
+        createdBy: actor,
+      })),
+    });
+    existingGroups = await prisma.accountGroup.findMany({
+      where: { companyId },
+    });
+  }
+
   const groupMap = new Map<string, number>();
   for (const g of existingGroups) {
     groupMap.set(g.name.toLowerCase(), g.id);
   }
 
-  for (const def of DEFAULT_GROUPS) {
-    const key = def.name.toLowerCase();
-    if (!groupMap.has(key)) {
-      const created = await prisma.accountGroup.create({
-        data: {
-          companyId,
-          name: def.name,
-          heading: def.heading,
-          type: def.type,
-          sortOrder: def.sortOrder,
-          createdBy: actor,
-        },
-      });
-      groupMap.set(key, created.id);
-    }
-  }
-
-  // 2. Ensure all default accounts exist
+  // 2. Ensure all default accounts exist in a single batch insert
   const existingAccounts = await prisma.account.findMany({
     where: { companyId },
+    select: { code: true },
   });
   const existingCodes = new Set(existingAccounts.map((a) => a.code));
+  const missingAccounts = DEFAULT_ACCOUNTS.filter((def) => !existingCodes.has(def.code));
 
-  for (const def of DEFAULT_ACCOUNTS) {
-    if (!existingCodes.has(def.code)) {
-      const groupId = groupMap.get(def.group.toLowerCase()) ?? null;
-      await prisma.account.create({
-        data: {
-          companyId,
-          code: def.code,
-          name: def.name,
-          description: def.description,
-          heading: def.heading,
-          group: def.group,
-          groupId,
-          type: def.type,
-          openingBalance: 0,
-          isControlAccount: def.isControlAccount ?? false,
-          allowManualJournals: def.allowManualJournals ?? true,
-          showOnDashboard: def.code === "3000" || def.code === "3100" || def.code === "2201" || def.code === "1201",
-          createdBy: actor,
-        },
-      });
-    }
+  if (missingAccounts.length > 0) {
+    await prisma.account.createMany({
+      data: missingAccounts.map((def) => ({
+        companyId,
+        code: def.code,
+        name: def.name,
+        description: def.description,
+        heading: def.heading,
+        group: def.group,
+        groupId: groupMap.get(def.group.toLowerCase()) ?? null,
+        type: def.type,
+        openingBalance: 0,
+        isControlAccount: def.isControlAccount ?? false,
+        allowManualJournals: def.allowManualJournals ?? true,
+        showOnDashboard: def.code === "3000" || def.code === "3100" || def.code === "2201" || def.code === "1201",
+        createdBy: actor,
+      })),
+    });
   }
 
   // 3. Ensure Financial Years exist if none present
@@ -547,23 +548,20 @@ export const ensureCompanyFinancialYears = async (companyId: number, actor = "sy
     currentCalendarYear + 1,
   ];
 
-  for (const y of yearsToCreate) {
-    const isAprilCycle = startMonth === 4;
-    const label = isAprilCycle
-      ? `FY ${y}-${String(y + 1).slice(2)}`
-      : `FY ${y}`;
+  await prisma.financialYear.createMany({
+    data: yearsToCreate.map((y) => {
+      const isAprilCycle = startMonth === 4;
+      const label = isAprilCycle
+        ? `FY ${y}-${String(y + 1).slice(2)}`
+        : `FY ${y}`;
+      const startDate = new Date(Date.UTC(y, startMonth - 1, 1, 0, 0, 0, 0));
+      const endYear = isAprilCycle ? y + 1 : y;
+      const endMonth = isAprilCycle ? 3 : 12;
+      const endDay = new Date(endYear, endMonth, 0).getDate();
+      const endDate = new Date(Date.UTC(endYear, endMonth - 1, endDay, 23, 59, 59, 999));
+      const isCurrent = y === (isAprilCycle && new Date().getMonth() + 1 < 4 ? currentCalendarYear - 1 : currentCalendarYear);
 
-    const startDate = new Date(Date.UTC(y, startMonth - 1, 1, 0, 0, 0, 0));
-    const endYear = isAprilCycle ? y + 1 : y;
-    const endMonth = isAprilCycle ? 3 : 12;
-    // Last day of endMonth
-    const endDay = new Date(endYear, endMonth, 0).getDate();
-    const endDate = new Date(Date.UTC(endYear, endMonth - 1, endDay, 23, 59, 59, 999));
-
-    const isCurrent = y === (isAprilCycle && new Date().getMonth() + 1 < 4 ? currentCalendarYear - 1 : currentCalendarYear);
-
-    await prisma.financialYear.create({
-      data: {
+      return {
         companyId,
         label,
         startDate,
@@ -571,9 +569,9 @@ export const ensureCompanyFinancialYears = async (companyId: number, actor = "sy
         isActive: isCurrent,
         isClosed: false,
         createdBy: actor,
-      },
-    });
-  }
+      };
+    }),
+  });
 
   return prisma.financialYear.findMany({
     where: { companyId },

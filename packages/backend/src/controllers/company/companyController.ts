@@ -21,6 +21,7 @@ import {
 } from "../../lib/security";
 import { consumeRateLimit } from "../../lib/rateLimiter";
 import { invalidatePermissionCache } from "../../lib/permissionCache";
+import { ensureCompanyDefaultAccounts } from "../../lib/defaultAccounts";
 
 type CompanyRow = {
   id: string;
@@ -107,59 +108,69 @@ export const createCompany = async (req: Request, res: Response) => {
     }
 
     const companyId = crypto.randomUUID();
-    const legacyCompany = await prisma.company.create({
-      data: {
-        name: parsed.data.name,
-        gstin: parsed.data.taxId ?? "PENDING",
-        city: null,
-        state: null,
-        createdBy: userId,
-      },
+    const fyStartMonth = Number(parsed.data.fiscalYearStart.split("-")[0]) || 4;
+    const countryCode = parsed.data.countryCode.toUpperCase();
+    const currencyCode = parsed.data.currencyCode.toUpperCase();
+
+    const legacyCompany = await prisma.$transaction(async (tx: any) => {
+      const createdLegacy = await tx.company.create({
+        data: {
+          name: parsed.data.name,
+          legalName: parsed.data.legalName ?? null,
+          industry: parsed.data.industry ?? null,
+          gstin: parsed.data.taxId || "PENDING",
+          country: countryCode,
+          currency: currencyCode,
+          timezone: parsed.data.timezone,
+          fiscalYearStartMonth: fyStartMonth,
+          city: null,
+          state: null,
+          createdBy: userId,
+        },
+      });
+
+      await tx.$executeRawUnsafe(
+        `INSERT INTO companies
+          (id, name, legal_name, registration_number, tax_id, currency_code, fiscal_year_start, country_code, timezone, logo_url, plan_id, status, trial_ends_at, owner_id, legacy_company_id, created_at, updated_at)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'trial', CURRENT_TIMESTAMP + INTERVAL '14 day', $12, $13, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+        companyId,
+        parsed.data.name,
+        parsed.data.legalName ?? null,
+        parsed.data.registrationNumber ?? null,
+        parsed.data.taxId ?? null,
+        currencyCode,
+        parsed.data.fiscalYearStart,
+        countryCode,
+        parsed.data.timezone,
+        parsed.data.logoUrl ?? null,
+        planId,
+        userId,
+        createdLegacy.id,
+      );
+
+      await tx.$executeRawUnsafe(
+        `INSERT INTO user_company_memberships
+          (id, user_id, company_id, role_id, status, joined_at, created_at, updated_at)
+          VALUES ($1, $2, $3, $4, 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+        crypto.randomUUID(),
+        userId,
+        companyId,
+        ownerRoleId,
+      );
+
+      await tx.$executeRawUnsafe(
+        `UPDATE users SET last_active_org_id = $1 WHERE id = $2`,
+        companyId,
+        userId,
+      );
+
+      return createdLegacy;
     });
 
-    console.log("Creating company with params:", {
-      userId,
-      companyId,
-      planId,
-      ownerRoleId,
-      legacyCompanyId: legacyCompany.id,
+    // Seed default Chart of Accounts and Financial Years for the new company
+    await ensureCompanyDefaultAccounts(legacyCompany.id, userId).catch((seedErr) => {
+      console.error("Non-fatal error seeding default accounts for new company:", seedErr);
     });
-
-    await prisma.$executeRawUnsafe(
-      `INSERT INTO companies
-        (id, name, legal_name, registration_number, tax_id, currency_code, fiscal_year_start, country_code, timezone, industry, logo_url, plan_id, status, trial_ends_at, owner_id, legacy_company_id, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'trial', CURRENT_TIMESTAMP + INTERVAL '14 day', $13, $14, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-      companyId,
-      parsed.data.name,
-      parsed.data.legalName ?? null,
-      parsed.data.registrationNumber ?? null,
-      parsed.data.taxId ?? null,
-      parsed.data.currencyCode.toUpperCase(),
-      parsed.data.fiscalYearStart,
-      parsed.data.countryCode.toUpperCase(),
-      parsed.data.timezone,
-      parsed.data.industry ?? null,
-      parsed.data.logoUrl ?? null,
-      planId,
-      userId,
-      legacyCompany.id,
-    );
-
-    await prisma.$executeRawUnsafe(
-      `INSERT INTO user_company_memberships
-        (id, user_id, company_id, role_id, status, joined_at, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-      crypto.randomUUID(),
-      userId,
-      companyId,
-      ownerRoleId,
-    );
-
-    await prisma.$executeRawUnsafe(
-      `UPDATE users SET last_active_org_id = $1 WHERE id = $2`,
-      companyId,
-      userId,
-    );
 
     await writeAuditLog({
       req,
